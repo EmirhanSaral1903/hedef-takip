@@ -159,3 +159,38 @@ def multi_target_scenario():
         # Erken ayrılan hedef.
         Target(5, np.array([100.0, 1700.0, 150.0, -12.0, 10.0, 2.0]), end=50.0),
     ]
+
+
+def random_scenario(rng, radar, duration=70.0, count=(3, 10)):
+    """Rastgele sayıda, yolda ve hızda hedef; takipçi ayarlarının genellenmesini sınamak için.
+
+    Yolu radar kapsamasından çıkan ya da istasyona 300 m'den fazla yaklaşan adaylar
+    yeniden çekilir; kamera görüş alanından çıkmak serbesttir.
+    """
+    targets = []
+    wanted = rng.integers(count[0], count[1] + 1)
+    while len(targets) < wanted:
+        r, az = rng.uniform(800, 3500), np.deg2rad(rng.uniform(-20, 20))
+        speed, heading = rng.uniform(10, 35), rng.uniform(-np.pi, np.pi)
+        state = np.array(
+            [
+                r * np.sin(az),
+                r * np.cos(az),
+                rng.uniform(150, 600),
+                speed * np.sin(heading),
+                speed * np.cos(heading),
+                rng.uniform(-1, 1),
+            ]
+        )
+        segments = []
+        for _ in range(rng.integers(0, 4)):
+            segments.append((rng.uniform(5, 20), 0.0, 0.0))
+            turn = np.deg2rad(rng.uniform(2, 10)) * rng.choice([-1, 1])
+            segments.append((rng.uniform(5, 15), turn, 0.0))
+        start = rng.uniform(0, 30) if rng.random() < 0.3 else 0.0
+        end = rng.uniform(40, duration) if rng.random() < 0.3 else np.inf
+        target = Target(len(targets) + 1, state, start, end, segments)
+        path = target.trajectory(np.arange(start, min(end, duration), 1.0), rng)[:, :3]
+        if all(radar.in_coverage(p) and np.linalg.norm(p - radar.position) > 300 for p in path):
+            targets.append(target)
+    return targets
