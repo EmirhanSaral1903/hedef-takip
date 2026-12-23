@@ -1,6 +1,7 @@
 """Kamera güncellemesi: kesin eşleştirme ile olasılık ağırlıklı (PDA) güncellemenin karşılaştırması.
 
-Beş hedefli senaryo, gündüz ve gece. İki yöntem aynı ölçümleri kullanır.
+Beş hedefli senaryo, gündüz ve gece. İki yöntem aynı ölçümleri kullanır ve
+sensörlerin gerçek tespit olasılığını bilir (pd_caps kapalı).
 Kullanım (proje kökünden):
 
     python scripts/pda_karsilastirma.py [--runs 30]
@@ -30,7 +31,7 @@ def run(job):
     out = []
     for _, use in SENSOR_SETS:
         for pda in (False, True):
-            r = evaluate(sim, Tracker(TrackerConfig(camera_pda=pda)), use)
+            r = evaluate(sim, Tracker(TrackerConfig(camera_pda=pda, pd_caps={})), use)
             out.append([r[m] for m in METRICS])
     return out
 

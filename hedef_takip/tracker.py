@@ -18,6 +18,10 @@ class TrackerConfig:
     confirm_window: int = 5
     max_coast: float = 4.5  # hiçbir sensör görmezse iz bu süre sonra silinir, s
     camera_pda: bool = True  # False: kamera eşleşmeleri kesin doğru sayılır
+    # Sensör adı -> varsayılan tespit olasılığının üst sınırı. EO'nun başarımı ışığa
+    # ve havaya göre habersiz düşer; olduğundan yüksek sanmak izleri yanlış alarmlara
+    # kilitler, düşük sanmanın ölçülebilir bir bedeli görülmedi (scripts/pd_uyumsuzlugu.py).
+    pd_caps: dict = field(default_factory=lambda: {"eo": 0.1})
 
 
 @dataclass
@@ -78,13 +82,14 @@ class Tracker:
         self._prune()
 
     def _associate_and_update(self, tracks, detections, sensor):
-        pairs, free = associate(tracks, detections, sensor)
+        cap = self.config.pd_caps.get(sensor.name, 1.0)
+        pairs, free = associate(tracks, detections, sensor, cap)
         if self.config.camera_pda and not sensor.can_initiate:
             owner = {j: i for i, j in pairs}
             for i, t in enumerate(tracks):
                 # Başka bir ize atanmış tespit bu izin adayı olamaz.
                 own = [j for j in range(len(detections)) if owner.get(j, i) == i]
-                t.x, t.P, hit = pda_update(t.x, t.P, detections[own], sensor)
+                t.x, t.P, hit = pda_update(t.x, t.P, detections[own], sensor, cap)
                 if hit > 0.5:
                     self._record_hit(t, sensor)
         else:

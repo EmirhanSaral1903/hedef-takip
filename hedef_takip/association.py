@@ -20,6 +20,10 @@ def _gate(dim):
     return chi2.ppf(GATE_PROBABILITY, dim)
 
 
+def _assumed_pd(sensor, position, cap):
+    return max(min(sensor.detection_probability(position), cap), _MIN_PD)
+
+
 def _gated_distances(x, P, detections, sensor):
     """Döndürür: (yenilikler, d^2, kapı içinde mi, ln|2πS|, H, R, S)."""
     z_hat, H, R, S = innovation(x, P, sensor)
@@ -29,7 +33,7 @@ def _gated_distances(x, P, detections, sensor):
     return Y, d2, inside, np.linalg.slogdet(2 * np.pi * S)[1], H, R, S
 
 
-def associate(tracks, detections, sensor):
+def associate(tracks, detections, sensor, pd_cap=1.0):
     """Döndürür: (eşleşmeler [(iz, tespit)], eşleşmeyen tespit indeksleri).
 
     Maliyet, "bu tespit bu izden geldi" ile "bu tespit yanlış alarm"
@@ -44,7 +48,7 @@ def associate(tracks, detections, sensor):
     cost = np.full((n, m + n), _FORBIDDEN)
     for i, track in enumerate(tracks):
         _, d2, inside, logdet, *_ = _gated_distances(track.x, track.P, detections, sensor)
-        pd = max(sensor.detection_probability(track.x[:3]), _MIN_PD)
+        pd = _assumed_pd(sensor, track.x[:3], pd_cap)
         score = d2 + logdet - 2 * np.log(pd / density)
         cost[i, :m] = np.where(inside, score, _FORBIDDEN)
         cost[i, m + i] = -2 * np.log(1 - pd * GATE_PROBABILITY)
@@ -54,7 +58,7 @@ def associate(tracks, detections, sensor):
     return pairs, [j for j in range(m) if j not in used]
 
 
-def pda_update(x, P, detections, sensor):
+def pda_update(x, P, detections, sensor, pd_cap=1.0):
     """Kapıdaki tespitleri doğru olma olasılıklarıyla ağırlıklandıran güncelleme.
 
     Kesin eşleştirmede tek bir yanlış alarm, kameranın açı hassasiyeti yüzünden izi
@@ -70,7 +74,7 @@ def pda_update(x, P, detections, sensor):
     if not inside.any():
         return x, P, 0.0
     Y, d2 = Y[inside], d2[inside]
-    pd = max(sensor.detection_probability(x[:3]), _MIN_PD)
+    pd = _assumed_pd(sensor, x[:3], pd_cap)
     density = max(sensor.clutter_density, _MIN_DENSITY)
     likelihood = pd / density * np.exp(-0.5 * (d2 + logdet))
     beta = likelihood / (likelihood.sum() + 1 - pd * GATE_PROBABILITY)
