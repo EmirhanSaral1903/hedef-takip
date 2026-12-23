@@ -24,22 +24,27 @@ def _assumed_pd(sensor, position, cap):
     return max(min(sensor.detection_probability(position), cap), _MIN_PD)
 
 
-def _gated_distances(x, P, detections, sensor):
-    """Döndürür: (yenilikler, d^2, kapı içinde mi, ln|2πS|, H, R, S)."""
-    z_hat, H, R, S = innovation(x, P, sensor)
+def _gated_distances(z_hat, S, detections, sensor):
+    """Döndürür: (yenilikler, d^2, kapı içinde mi, ln|2πS|)."""
     Y = sensor.residual(detections, z_hat)
     d2 = np.einsum("ij,ij->i", Y, np.linalg.solve(S, Y.T).T)
     inside = d2 <= _gate(sensor.dim)
-    return Y, d2, inside, np.linalg.slogdet(2 * np.pi * S)[1], H, R, S
+    return Y, d2, inside, np.linalg.slogdet(2 * np.pi * S)[1]
 
 
-def associate(tracks, detections, sensor, pd_cap=1.0):
+def _expected(track, sensor):
+    z_hat, _, _, S = innovation(track.x, track.P, sensor)
+    return z_hat, S
+
+
+def associate(tracks, detections, sensor, pd_cap=1.0, expected=_expected):
     """Döndürür: (eşleşmeler [(iz, tespit)], eşleşmeyen tespit indeksleri).
 
     Maliyet, "bu tespit bu izden geldi" ile "bu tespit yanlış alarm"
     hipotezlerinin -2 log olabilirlik oranıdır. ln|S| terimi, belirsizliği
     büyük bir izin her tespiti kapmasını önler. Her izin ayrıca "bu taramada
     görülmedi" seçeneği vardır; Macar algoritması toplamı en aza indirir.
+    expected(iz, sensör) -> (beklenen ölçüm, S); kamera kayması kestirilirken değişir.
     """
     n, m = len(tracks), len(detections)
     if n == 0 or m == 0:
@@ -47,7 +52,7 @@ def associate(tracks, detections, sensor, pd_cap=1.0):
     density = max(sensor.clutter_density, _MIN_DENSITY)
     cost = np.full((n, m + n), _FORBIDDEN)
     for i, track in enumerate(tracks):
-        _, d2, inside, logdet, *_ = _gated_distances(track.x, track.P, detections, sensor)
+        _, d2, inside, logdet = _gated_distances(*expected(track, sensor), detections, sensor)
         pd = _assumed_pd(sensor, track.x[:3], pd_cap)
         score = d2 + logdet - 2 * np.log(pd / density)
         cost[i, :m] = np.where(inside, score, _FORBIDDEN)
@@ -56,6 +61,22 @@ def associate(tracks, detections, sensor, pd_cap=1.0):
     pairs = [(int(r), int(c)) for r, c in zip(rows, cols) if c < m]
     used = {c for _, c in pairs}
     return pairs, [j for j in range(m) if j not in used]
+
+
+def pda_weights(z_hat, S, position, detections, sensor, pd_cap=1.0):
+    """Döndürür: (ağırlıklı yenilik, bir tespitin gerçek olma olasılığı, yayılım) ya da None."""
+    if len(detections) == 0:
+        return None
+    Y, d2, inside, logdet = _gated_distances(z_hat, S, detections, sensor)
+    if not inside.any():
+        return None
+    Y, d2 = Y[inside], d2[inside]
+    pd = _assumed_pd(sensor, position, pd_cap)
+    density = max(sensor.clutter_density, _MIN_DENSITY)
+    likelihood = pd / density * np.exp(-0.5 * (d2 + logdet))
+    beta = likelihood / (likelihood.sum() + 1 - pd * GATE_PROBABILITY)
+    y = beta @ Y
+    return y, float(beta.sum()), (Y.T * beta) @ Y - np.outer(y, y)
 
 
 def pda_update(x, P, detections, sensor, pd_cap=1.0):
@@ -68,22 +89,14 @@ def pda_update(x, P, detections, sensor, pd_cap=1.0):
 
     Döndürür: (x, P, en az bir tespitin gerçek olma olasılığı).
     """
-    if len(detections) == 0:
+    z_hat, H, R, S = innovation(x, P, sensor)
+    weights = pda_weights(z_hat, S, x[:3], detections, sensor, pd_cap)
+    if weights is None:
         return x, P, 0.0
-    Y, d2, inside, logdet, H, R, S = _gated_distances(x, P, detections, sensor)
-    if not inside.any():
-        return x, P, 0.0
-    Y, d2 = Y[inside], d2[inside]
-    pd = _assumed_pd(sensor, x[:3], pd_cap)
-    density = max(sensor.clutter_density, _MIN_DENSITY)
-    likelihood = pd / density * np.exp(-0.5 * (d2 + logdet))
-    beta = likelihood / (likelihood.sum() + 1 - pd * GATE_PROBABILITY)
-    hit = float(beta.sum())
+    y, hit, spread = weights
 
     K = np.linalg.solve(S, H @ P).T
-    y = beta @ Y
     A = np.eye(6) - K @ H
     P_updated = A @ P @ A.T + K @ R @ K.T
-    spread = (Y.T * beta) @ Y - np.outer(y, y)
     P = (1 - hit) * P + hit * P_updated + K @ spread @ K.T
     return x + K @ y, (P + P.T) / 2, hit

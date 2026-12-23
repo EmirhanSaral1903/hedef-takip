@@ -2,6 +2,7 @@
 
 import numpy as np
 
+from .bias import CameraBias
 from .motion import cv_noise, cv_transition
 
 
@@ -28,13 +29,16 @@ def update(x, P, z, sensor):
     return x, (P + P.T) / 2
 
 
-def run_single_target(sim, use, target_id=1, q=1.0, sigma_tangential=25.0):
+def run_single_target(sim, use, target_id=1, q=1.0, sigma_tangential=25.0, camera_bias_sigma=None):
     """Eşleştirmesi bilinen tek hedef için ölçüm seviyesinde füzyon.
 
     İz, `use` ne olursa olsun ilk radar tespitiyle başlatılır; çünkü kamera tek
     başına menzil veremez. Sonrasında yalnızca `use` içindeki sensörler kullanılır.
+    camera_bias_sigma verilirse kameraların yön hatası da kestirilir (bkz. bias.py).
     Döndürür: (zamanlar, durumlar, kovaryanslar, gerçek durumlar), 1 Hz radar anlarında.
     """
+    bias = CameraBias(camera_bias_sigma or {})
+    V = np.zeros((6, bias.size))
     x = P = t = None
     out = []
     for i, scan in enumerate(sim.scans):
@@ -46,10 +50,12 @@ def run_single_target(sim, use, target_id=1, q=1.0, sigma_tangential=25.0):
             x, P = sensor.initial_state(own[0], sigma_tangential)
             t = scan.time
         else:
+            V = cv_transition(scan.time - t) @ V
             x, P = predict(x, P, scan.time - t, q)
             t = scan.time
             if sensor.name in use and len(own):
-                x, P = update(x, P, own[0], sensor)
+                inn = bias.innovation(x, P, V, sensor)
+                x, P, V, _ = bias.correct(x, P, V, inn, sensor.residual(own[0], inn[0]))
         if sensor.name == "radar":
-            out.append((t, x, P, sim.truth[target_id][i]))
+            out.append((t, x, bias.total_covariance(P, V), sim.truth[target_id][i]))
     return tuple(np.array(c) for c in zip(*out))

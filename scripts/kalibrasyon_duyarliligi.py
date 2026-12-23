@@ -35,7 +35,7 @@ SETTLE = 5  # filtrenin oturması için atlanan ilk radar taramaları
 
 
 def misalign(sim, degrees, seed):
-    """Kamera tespitlerine kamera başına sabit açı hatası ekler."""
+    """Kamera tespitlerine kamera başına sabit açı hatası ekler ve hataları döndürür."""
     rng = np.random.default_rng([seed, 99])
     bias = {}
     for name in ("eo", "ir"):
@@ -44,6 +44,7 @@ def misalign(sim, degrees, seed):
     for scan in sim.scans:
         if scan.sensor.name in bias:
             scan.detections = scan.detections + bias[scan.sensor.name]
+    return bias
 
 
 def run(job):

@@ -5,7 +5,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .association import associate, pda_update
+from .association import associate, pda_update, pda_weights
+from .bias import CameraBias
 from .ekf import update
 from .motion import cv_noise, cv_transition
 
@@ -22,6 +23,9 @@ class TrackerConfig:
     # ve havaya göre habersiz düşer; olduğundan yüksek sanmak izleri yanlış alarmlara
     # kilitler, düşük sanmanın ölçülebilir bir bedeli görülmedi (scripts/pd_uyumsuzlugu.py).
     pd_caps: dict = field(default_factory=lambda: {"eo": 0.1})
+    # Kamera adı -> yön hatasının önsel standart sapması [rad]. Boşsa kestirim kapalıdır.
+    camera_bias_sigma: dict = field(default_factory=dict)
+    bias_min_hit: float = 0.9  # kaymayı yalnızca bu kadar güvenilir tespitler öğretir
 
 
 @dataclass
@@ -33,6 +37,8 @@ class Track:
     history: deque
     confirmed: bool = False
     hits: dict = field(default_factory=dict)  # sensör adı -> güncelleme sayısı
+    # Kamera kayması kestirilirken P koşulludur, V kaymaya duyarlılıktır (bkz. bias.py).
+    V: np.ndarray = field(default_factory=lambda: np.zeros((6, 0)))
 
 
 class Tracker:
@@ -45,9 +51,12 @@ class Tracker:
 
     def __init__(self, config=None):
         self.config = config or TrackerConfig()
+        if self.config.camera_bias_sigma and not self.config.camera_pda:
+            raise ValueError("camera_bias_sigma yalnızca camera_pda=True ile kullanılabilir")
         self.tracks = []
         self.time = None
         self._next_id = 1
+        self.bias = CameraBias(self.config.camera_bias_sigma)
 
     @property
     def confirmed(self):
@@ -62,7 +71,7 @@ class Tracker:
             if dt > 0:
                 F, Q = cv_transition(dt), cv_noise(dt, self.config.process_noise)
                 for t in self.tracks:
-                    t.x, t.P = F @ t.x, F @ t.P @ F.T + Q
+                    t.x, t.P, t.V = F @ t.x, F @ t.P @ F.T + Q, F @ t.V
         self.time = time
 
     def step(self, scan):
@@ -82,6 +91,8 @@ class Tracker:
         self._prune()
 
     def _associate_and_update(self, tracks, detections, sensor):
+        if self.bias.size:
+            return self._update_with_bias(tracks, detections, sensor)
         cap = self.config.pd_caps.get(sensor.name, 1.0)
         pairs, free = associate(tracks, detections, sensor, cap)
         if self.config.camera_pda and not sensor.can_initiate:
@@ -99,6 +110,39 @@ class Tracker:
                 self._record_hit(t, sensor)
         return detections[free]
 
+    def _update_with_bias(self, tracks, detections, sensor):
+        """Kamera kaymasını da kestiren güncelleme; kameralar burada hep PDA kullanır."""
+        cap = self.config.pd_caps.get(sensor.name, 1.0)
+
+        def expected(t, s):
+            inn = self.bias.innovation(t.x, t.P, t.V, s)
+            return inn[0], inn[-1]
+
+        pairs, free = associate(tracks, detections, sensor, cap, expected)
+        owner = {j: i for i, j in pairs}
+        assigned = dict(pairs)
+        for i, t in enumerate(tracks):
+            inn = self.bias.innovation(t.x, t.P, t.V, sensor)
+            if sensor.can_initiate:
+                if i not in assigned:
+                    continue
+                y, hit, spread = sensor.residual(detections[assigned[i]], inn[0]), 1.0, 0.0
+            else:
+                own = [j for j in range(len(detections)) if owner.get(j, i) == i]
+                weights = pda_weights(inn[0], inn[-1], t.x[:3], detections[own], sensor, cap)
+                if weights is None:
+                    continue
+                y, hit, spread = weights
+            learn = t.confirmed and hit >= self.config.bias_min_hit
+            t.x, t.P, t.V, db = self.bias.correct(t.x, t.P, t.V, inn, y, hit, spread, learn)
+            if learn:
+                for other in self.tracks:
+                    if other is not t:
+                        other.x = other.x + other.V @ db
+            if hit > 0.5:
+                self._record_hit(t, sensor)
+        return detections[free]
+
     def _record_hit(self, track, sensor):
         track.last_hit = self.time
         track.hits[sensor.name] = track.hits.get(sensor.name, 0) + 1
@@ -106,7 +150,8 @@ class Tracker:
     def _start_track(self, z, sensor):
         x, P = sensor.initial_state(z, self.config.sigma_tangential)
         history = deque([True], maxlen=self.config.confirm_window)
-        self.tracks.append(Track(self._next_id, x, P, self.time, history, hits={sensor.name: 1}))
+        V = np.zeros((6, self.bias.size))
+        self.tracks.append(Track(self._next_id, x, P, self.time, history, hits={sensor.name: 1}, V=V))
         self._next_id += 1
 
     def _prune(self):
