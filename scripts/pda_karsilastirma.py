@@ -31,7 +31,7 @@ def run(job):
     out = []
     for _, use in SENSOR_SETS:
         for pda in (False, True):
-            r = evaluate(sim, Tracker(TrackerConfig(camera_pda=pda, pd_caps={})), use)
+            r = evaluate(sim, Tracker(TrackerConfig(camera_pda=pda, pd_caps={}, camera_bias_sigma={})), use)
             out.append([r[m] for m in METRICS])
     return out
 

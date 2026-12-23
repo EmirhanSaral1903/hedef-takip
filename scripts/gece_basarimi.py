@@ -1,7 +1,7 @@
 """Gece koşulunda sensör kümelerinin karşılaştırması.
 
 Gece EO kameranın en yüksek tespit olasılığı 0.9'dan 0.1'e iner, IR etkilenmez.
-Kameralar kusursuz hizalıdır. Her koşuda tüm sensör kümeleri aynı ölçümleri
+Kameralar kusursuz hizalıdır, hizalama kestirimi kapalıdır. Her koşuda tüm sensör kümeleri aynı ölçümleri
 kullanır; bu yüzden farklar koşu koşu (eşli) alınabilir. Kullanım (proje kökünden):
 
     python scripts/gece_basarimi.py [--runs 30]
@@ -20,7 +20,7 @@ from hedef_takip.ekf import run_single_target
 from hedef_takip.metrics import evaluate, nees, rmse
 from hedef_takip.sensors import default_sensors
 from hedef_takip.simulation import multi_target_scenario, simulate, single_target_scenario
-from hedef_takip.tracker import Tracker
+from hedef_takip.tracker import Tracker, TrackerConfig
 
 CASES = [
     ("yalnız radar", ("radar",)),
@@ -37,7 +37,7 @@ def run(seed):
     rows = []
     for _, use in CASES:
         _, x, P, truth = run_single_target(single, use)
-        r = evaluate(multi, Tracker(), use)
+        r = evaluate(multi, Tracker(TrackerConfig(camera_bias_sigma={})), use)
         rows.append(
             (
                 rmse((x - truth)[SETTLE:, :3]),

@@ -1,7 +1,7 @@
 """Kamera yön (hizalama) hatasının füzyona etkisi.
 
 Her koşuda her kameraya rastgele yönde, sabit büyüklükte bir açı hatası eklenir;
-takipçiye bildirilmez. Sonuçlar ortalama ± %95 güven aralığı olarak verilir.
+takipçiye bildirilmez ve kestirim kapalıdır (açık hali: hizalama_kestirimi.py). Sonuçlar ortalama ± %95 güven aralığı olarak verilir.
 Kullanım (proje kökünden):
 
     python scripts/kalibrasyon_duyarliligi.py [--runs 30]
@@ -27,7 +27,7 @@ from hedef_takip.ekf import run_single_target
 from hedef_takip.metrics import evaluate, nees, rmse
 from hedef_takip.sensors import default_sensors
 from hedef_takip.simulation import multi_target_scenario, simulate, single_target_scenario
-from hedef_takip.tracker import Tracker
+from hedef_takip.tracker import Tracker, TrackerConfig
 
 ALL = ("radar", "eo", "ir")
 ERRORS_DEG = (0.0, 0.05, 0.1, 0.2, 0.5)
@@ -56,7 +56,7 @@ def run(job):
 
     sim = simulate(multi_target_scenario(), default_sensors(), 70, np.random.default_rng(seed))
     misalign(sim, degrees, seed)
-    r = evaluate(sim, Tracker(), use)
+    r = evaluate(sim, Tracker(TrackerConfig(camera_bias_sigma={})), use)
     return (*single, r["rmse"], r["missed_rate"], r["false_tracks"], r["id_switches"])
 
 

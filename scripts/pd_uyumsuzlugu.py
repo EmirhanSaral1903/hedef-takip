@@ -52,7 +52,9 @@ def run(seed):
     out = []
     for _, use in SENSOR_SETS:
         for actual, assumed, pda, capped in CASES:
-            config = TrackerConfig(camera_pda=pda) if capped else TrackerConfig(camera_pda=pda, pd_caps={})
+            config = TrackerConfig(camera_pda=pda, camera_bias_sigma={})
+            if not capped:
+                config.pd_caps = {}
             r = evaluate(believed(sims[actual], assumed), Tracker(config), use)
             out.append([r[m] for m in METRICS])
     return out

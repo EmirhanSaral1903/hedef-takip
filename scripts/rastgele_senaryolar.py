@@ -4,7 +4,9 @@ Her koşuda 3-10 hedefli yeni bir uçuş planı üretilir. "yeni" yöntem Tracke
 varsayılanıdır ve hep gündüz sanır; "kesin" ve sınırsız PDA gerçek koşulu bilir.
 Kullanım (proje kökünden):
 
-    python scripts/rastgele_senaryolar.py [--runs 40]
+    python scripts/rastgele_senaryolar.py [--runs 40] [--kayma 0.1]
+
+--kayma, kameralara derece cinsinden gizli bir yön hatası ekler.
 """
 
 import argparse
@@ -12,7 +14,7 @@ import os
 from concurrent.futures import ProcessPoolExecutor
 
 # Proje yolunu ve OPENBLAS ayarını bu modül kurar; numpy'dan önce gelmelidir.
-from kalibrasyon_duyarliligi import ALL, mean_ci
+from kalibrasyon_duyarliligi import ALL, mean_ci, misalign
 from pd_uyumsuzlugu import believed
 
 import numpy as np
@@ -33,12 +35,17 @@ METRICS = ("rmse", "gospa", "missed_rate", "false_tracks", "id_switches")
 
 
 def config(method):
-    return TrackerConfig() if method == NEW else TrackerConfig(camera_pda=method == PDA, pd_caps={})
+    return TrackerConfig() if method == NEW else TrackerConfig(
+        camera_pda=method == PDA, pd_caps={}, camera_bias_sigma={}
+    )
 
 
-def run(seed):
+def run(job):
+    seed, degrees = job
     targets = random_scenario(np.random.default_rng(seed), default_sensors()[0])
     sims = {n: simulate(targets, default_sensors(n), 70, np.random.default_rng([seed, 1])) for n in (False, True)}
+    for sim in sims.values():
+        misalign(sim, degrees, seed)
     out = []
     for night, use, method in CASES:
         sim = believed(sims[night], False) if method == NEW else sims[night]
@@ -50,14 +57,16 @@ def run(seed):
 def main():
     parser = argparse.ArgumentParser(description="Rastgele senaryolarda genelleme sınaması")
     parser.add_argument("--runs", type=int, default=40, help="senaryo sayısı (en az 2)")
-    runs = parser.parse_args().runs
+    parser.add_argument("--kayma", type=float, default=0.0, help="kamera yön hatası, derece")
+    args = parser.parse_args()
+    runs = args.runs
     if runs < 2:
         parser.error("--runs en az 2 olmalı")
     with ProcessPoolExecutor(max_workers=max(1, (os.cpu_count() or 2) // 2)) as pool:
-        counts, res = zip(*pool.map(run, range(FIRST_SEED, FIRST_SEED + runs)))
+        counts, res = zip(*pool.map(run, [(FIRST_SEED + k, args.kayma) for k in range(runs)]))
     counts, res = np.array(counts), np.array(res)
 
-    print(f"{runs} rastgele senaryo, {counts.min()}-{counts.max()} hedef, ortalama ± %95 güven aralığı.\n")
+    print(f"{runs} rastgele senaryo, {counts.min()}-{counts.max()} hedef, {args.kayma:g}° kamera kayması, ortalama ± %95 güven aralığı.\n")
     print("| Koşul | Sensörler | Yöntem | RMSE (m) | GOSPA (m) | Kaçan (%) | Yanlış iz | Kimlik değişimi |")
     print("|---|---|---|---|---|---|---|---|")
     scale = np.array([1, 1, 100, 1, 1])

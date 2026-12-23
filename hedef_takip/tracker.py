@@ -24,7 +24,9 @@ class TrackerConfig:
     # kilitler, düşük sanmanın ölçülebilir bir bedeli görülmedi (scripts/pd_uyumsuzlugu.py).
     pd_caps: dict = field(default_factory=lambda: {"eo": 0.1})
     # Kamera adı -> yön hatasının önsel standart sapması [rad]. Boşsa kestirim kapalıdır.
-    camera_bias_sigma: dict = field(default_factory=dict)
+    # Kusursuz hizalamada bedeli çok küçük, 0.1-0.5° kaymada kazancı belirgindir
+    # (scripts/hizalama_kestirimi.py).
+    camera_bias_sigma: dict = field(default_factory=lambda: {"eo": np.deg2rad(0.1), "ir": np.deg2rad(0.1)})
     bias_min_hit: float = 0.9  # kaymayı yalnızca bu kadar güvenilir tespitler öğretir
 
 

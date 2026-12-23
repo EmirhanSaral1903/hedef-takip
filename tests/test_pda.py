@@ -21,7 +21,7 @@ def make_tracker(config, *states):
     tracker = Tracker(config)
     tracker.time = 0.0
     tracker.tracks = [
-        Track(i + 1, x.copy(), P.copy(), 0.0, deque([True] * 3, maxlen=5), confirmed=True)
+        Track(i + 1, x.copy(), P.copy(), 0.0, deque([True] * 3, maxlen=5), confirmed=True, V=np.zeros((6, tracker.bias.size)))
         for i, x in enumerate(states)
     ]
     return tracker
@@ -108,7 +108,7 @@ def test_tracker_caps_only_eo_by_default():
 def test_camera_pda_false_restores_plain_update():
     camera = Camera()
     z = camera.predict(X) + [0.004, 0.001]
-    tracker = make_tracker(TrackerConfig(camera_pda=False), X)
+    tracker = make_tracker(TrackerConfig(camera_pda=False, camera_bias_sigma={}), X)
     tracker.step(camera_scan(camera, z))
     np.testing.assert_allclose(tracker.tracks[0].x, update(X, P, z, camera)[0])
 
@@ -134,8 +134,20 @@ def test_advance_matches_ekf_predict():
 def test_night_false_alarms_no_longer_break_identities():
     """Gerileme testi: kesin eşleştirmede bu tohum birkaç kimlik değişimi üretiyordu."""
     sim = simulate(multi_target_scenario(), default_sensors(night=True), 70, np.random.default_rng(11))
-    old = evaluate(sim, Tracker(TrackerConfig(camera_pda=False, pd_caps={})), ("radar", "eo"))
-    new = evaluate(sim, Tracker(), ("radar", "eo"))
+    old = evaluate(sim, Tracker(TrackerConfig(camera_pda=False, pd_caps={}, camera_bias_sigma={})), ("radar", "eo"))
+    new = evaluate(sim, Tracker(TrackerConfig(camera_bias_sigma={})), ("radar", "eo"))
     assert old["id_switches"] >= 2
     assert new["id_switches"] == 0
     assert new["rmse"] < old["rmse"]
+
+
+def test_defaults_keep_night_identities_better_than_hard_association():
+    """Tek koşuda rastlantı olabileceği için birkaç tohumun toplamına bakılır."""
+    old = new = 0
+    for seed in (0, 11, 28):
+        sim = simulate(multi_target_scenario(), default_sensors(night=True), 70, np.random.default_rng(seed))
+        hard = TrackerConfig(camera_pda=False, pd_caps={}, camera_bias_sigma={})
+        old += evaluate(sim, Tracker(hard), ("radar", "eo"))["id_switches"]
+        new += evaluate(sim, Tracker(), ("radar", "eo"))["id_switches"]
+    assert old >= 5
+    assert new <= old / 3
