@@ -5,8 +5,9 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .association import associate
-from .ekf import predict, update
+from .association import associate, pda_update
+from .ekf import update
+from .motion import cv_noise, cv_transition
 
 
 @dataclass
@@ -16,6 +17,7 @@ class TrackerConfig:
     confirm_hits: int = 3  # son confirm_window radar taramasında
     confirm_window: int = 5
     max_coast: float = 4.5  # hiçbir sensör görmezse iz bu süre sonra silinir, s
+    camera_pda: bool = True  # False: kamera eşleşmeleri kesin doğru sayılır
 
 
 @dataclass
@@ -54,8 +56,9 @@ class Tracker:
             if dt < 0:
                 raise ValueError(f"Tarama zamanı geriye gidiyor: {time} < {self.time}")
             if dt > 0:
+                F, Q = cv_transition(dt), cv_noise(dt, self.config.process_noise)
                 for t in self.tracks:
-                    t.x, t.P = predict(t.x, t.P, dt, self.config.process_noise)
+                    t.x, t.P = F @ t.x, F @ t.P @ F.T + Q
         self.time = time
 
     def step(self, scan):
@@ -76,12 +79,24 @@ class Tracker:
 
     def _associate_and_update(self, tracks, detections, sensor):
         pairs, free = associate(tracks, detections, sensor)
-        for i, j in pairs:
-            t = tracks[i]
-            t.x, t.P = update(t.x, t.P, detections[j], sensor)
-            t.last_hit = self.time
-            t.hits[sensor.name] = t.hits.get(sensor.name, 0) + 1
+        if self.config.camera_pda and not sensor.can_initiate:
+            owner = {j: i for i, j in pairs}
+            for i, t in enumerate(tracks):
+                # Başka bir ize atanmış tespit bu izin adayı olamaz.
+                own = [j for j in range(len(detections)) if owner.get(j, i) == i]
+                t.x, t.P, hit = pda_update(t.x, t.P, detections[own], sensor)
+                if hit > 0.5:
+                    self._record_hit(t, sensor)
+        else:
+            for i, j in pairs:
+                t = tracks[i]
+                t.x, t.P = update(t.x, t.P, detections[j], sensor)
+                self._record_hit(t, sensor)
         return detections[free]
+
+    def _record_hit(self, track, sensor):
+        track.last_hit = self.time
+        track.hits[sensor.name] = track.hits.get(sensor.name, 0) + 1
 
     def _start_track(self, z, sensor):
         x, P = sensor.initial_state(z, self.config.sigma_tangential)

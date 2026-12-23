@@ -1,4 +1,6 @@
-"""Ölçüm-iz eşleştirmesi: olabilirlik oranı maliyetli küresel en yakın komşu."""
+"""Ölçüm-iz eşleştirmesi: küresel en yakın komşu (GNN) ve olasılık ağırlıklı güncelleme (PDA)."""
+
+from functools import lru_cache
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
@@ -8,6 +10,23 @@ from .ekf import innovation
 
 GATE_PROBABILITY = 0.997
 _FORBIDDEN = 1e9
+_MIN_PD = 0.05  # kapsama sınırındaki izler de tespit alabilsin
+_MIN_DENSITY = 1e-12
+
+
+@lru_cache
+def _gate(dim):
+    """Kapı eşiği; chi2.ppf yavaş olduğu için saklanır."""
+    return chi2.ppf(GATE_PROBABILITY, dim)
+
+
+def _gated_distances(x, P, detections, sensor):
+    """Döndürür: (yenilikler, d^2, kapı içinde mi, ln|2πS|, H, R, S)."""
+    z_hat, H, R, S = innovation(x, P, sensor)
+    Y = sensor.residual(detections, z_hat)
+    d2 = np.einsum("ij,ij->i", Y, np.linalg.solve(S, Y.T).T)
+    inside = d2 <= _gate(sensor.dim)
+    return Y, d2, inside, np.linalg.slogdet(2 * np.pi * S)[1], H, R, S
 
 
 def associate(tracks, detections, sensor):
@@ -21,20 +40,46 @@ def associate(tracks, detections, sensor):
     n, m = len(tracks), len(detections)
     if n == 0 or m == 0:
         return [], list(range(m))
-    gate = chi2.ppf(GATE_PROBABILITY, sensor.dim)
-    density = max(sensor.clutter_density, 1e-12)
+    density = max(sensor.clutter_density, _MIN_DENSITY)
     cost = np.full((n, m + n), _FORBIDDEN)
     for i, track in enumerate(tracks):
-        z_hat, _, _, S = innovation(track.x, track.P, sensor)
-        Y = sensor.residual(detections, z_hat)
-        d2 = np.einsum("ij,ij->i", Y, np.linalg.solve(S, Y.T).T)
-        # Taban değer, kapsama sınırındaki izlerin tespit alabilmesi içindir.
-        pd = max(sensor.detection_probability(track.x[:3]), 0.05)
-        _, logdet = np.linalg.slogdet(2 * np.pi * S)
+        _, d2, inside, logdet, *_ = _gated_distances(track.x, track.P, detections, sensor)
+        pd = max(sensor.detection_probability(track.x[:3]), _MIN_PD)
         score = d2 + logdet - 2 * np.log(pd / density)
-        cost[i, :m] = np.where(d2 <= gate, score, _FORBIDDEN)
+        cost[i, :m] = np.where(inside, score, _FORBIDDEN)
         cost[i, m + i] = -2 * np.log(1 - pd * GATE_PROBABILITY)
     rows, cols = linear_sum_assignment(cost)
     pairs = [(int(r), int(c)) for r, c in zip(rows, cols) if c < m]
     used = {c for _, c in pairs}
     return pairs, [j for j in range(m) if j not in used]
+
+
+def pda_update(x, P, detections, sensor):
+    """Kapıdaki tespitleri doğru olma olasılıklarıyla ağırlıklandıran güncelleme.
+
+    Kesin eşleştirmede tek bir yanlış alarm, kameranın açı hassasiyeti yüzünden izi
+    yanlış yere kilitleyebilir. Burada "hepsi yanlış alarm" hipotezi de hesaba
+    katılır ve hipotezler arasındaki anlaşmazlık kovaryansa eklenir; şüpheli bir
+    tespit izi daha az kaydırır ve belirsizliği yapay biçimde küçültmez.
+
+    Döndürür: (x, P, en az bir tespitin gerçek olma olasılığı).
+    """
+    if len(detections) == 0:
+        return x, P, 0.0
+    Y, d2, inside, logdet, H, R, S = _gated_distances(x, P, detections, sensor)
+    if not inside.any():
+        return x, P, 0.0
+    Y, d2 = Y[inside], d2[inside]
+    pd = max(sensor.detection_probability(x[:3]), _MIN_PD)
+    density = max(sensor.clutter_density, _MIN_DENSITY)
+    likelihood = pd / density * np.exp(-0.5 * (d2 + logdet))
+    beta = likelihood / (likelihood.sum() + 1 - pd * GATE_PROBABILITY)
+    hit = float(beta.sum())
+
+    K = np.linalg.solve(S, H @ P).T
+    y = beta @ Y
+    A = np.eye(6) - K @ H
+    P_updated = A @ P @ A.T + K @ R @ K.T
+    spread = (Y.T * beta) @ Y - np.outer(y, y)
+    P = (1 - hit) * P + hit * P_updated + K @ spread @ K.T
+    return x + K @ y, (P + P.T) / 2, hit

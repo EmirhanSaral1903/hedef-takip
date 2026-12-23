@@ -11,5 +11,8 @@ def cv_transition(dt):
 
 def cv_noise(dt, q):
     """Sürekli beyaz gürültü ivmesi; q spektral yoğunluk [m^2/s^3]."""
-    I = np.eye(3)
-    return q * np.block([[dt**3 / 3 * I, dt**2 / 2 * I], [dt**2 / 2 * I, dt * I]])
+    a, b, c = q * dt**3 / 3, q * dt**2 / 2, q * dt
+    Q = np.diag([a, a, a, c, c, c])
+    i = np.arange(3)
+    Q[i, i + 3] = Q[i + 3, i] = b
+    return Q
